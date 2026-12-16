@@ -1,0 +1,5 @@
+# per-run outputs and phone check-ins
+job-*/
+Phone/Checks/
+Phone/Results/
+*.lock

@@ -1,0 +1,149 @@
+"""AAA Local Studio • private stdio tools. No network listener, queue, polling, uploads or shell interface."""
+from pathlib import Path
+import sys,os,json,time,re,subprocess as sp,msvcrt,shutil,stat,datetime
+from typing import Literal
+from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
+import psutil
+ROOT=Path('C:/Users/jason')
+STUDIO=ROOT/'Creative Tools/AAA Local Studio 02'
+ROOT2=STUDIO/'Phone'
+SEED=STUDIO.parent/'AAA Studio Test 01'
+PY=ROOT/'WanGP/environments/1e98bb6cb4e24b9f94e9c658cb6a7208/Scripts/python.exe'
+INPUT=ROOT2/'Inputs'
+RESULTS=ROOT2/'Results'
+CHECK=ROOT2/'Checks'
+SAMPLES={'moon.png':STUDIO/'moon.png','drum.png':SEED/'drum.png','garden.png':SEED/'garden.png','walk.mp4':SEED/'walk.mp4','duet.mp4':SEED/'duet2.mp4','island.mp4':SEED/'props.mp4'}
+def guard(p,regular=False):
+ if not p.is_relative_to(ROOT) or '..' in p.parts or 'onedrive' in str(p).lower() or ':' in str(p)[2:]:
+  raise ValueError('Only studio media is accepted')
+ for part in [*reversed(p.parents),p]:
+  if part.is_relative_to(ROOT) and part.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+   raise ValueError('Redirected paths are disabled')
+ if p.resolve(strict=True)!=p or (regular and (not p.is_file() or p.stat().st_nlink!=1)):
+  raise ValueError('Use a regular studio file')
+ return p
+for d in (PY,STUDIO/'studio.py',ROOT2/'bridge.py',INPUT,RESULTS,CHECK):guard(d)
+if Path(sys.executable)!=PY or Path(__file__)!=ROOT2/'bridge.py':raise SystemExit('Use the registered studio installation')
+os.chdir(ROOT2)
+mcp=FastMCP('AAA Local Studio',instructions='On-demand private local video tests only. Call studio_status first. Use approved assets from studio_assets. No screen, file upload, posting, email, song changes, payment or recurring work. Report failure if a tool stops. Never retry a thermal stop.')
+R=ToolAnnotations(readOnlyHint=True,destructiveHint=False,openWorldHint=False)
+W=ToolAnnotations(readOnlyHint=False,destructiveHint=False,idempotentHint=False,openWorldHint=False)
+def safe_name(name):
+ return bool(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9 _-]{0,72}\.(png|jpg|jpeg|mp4)',name,re.I)) and not Path(name).is_reserved()
+def submitted():
+ return [x.name for x in INPUT.iterdir() if safe_name(x.name) and guard(x,True).stat().st_size<=512*1024**2]
+def receipt(job):
+ if not re.fullmatch('job-[a-z0-9_-]{8}',job):raise ValueError('Use a job ID from this connector')
+ info=json.loads(guard(RESULTS/(job+'.json'),True).read_text('utf8'))
+ if info['job']!=job or not info['ok']:raise ValueError('Use a completed studio job')
+ return info
+def asset(name,ext):
+ if name in SAMPLES:p=SAMPLES[name]
+ elif name.startswith('input:') and name[6:] in submitted():p=INPUT/name[6:]
+ elif name.count(':')==1:
+  ident,label=name.split(':')
+  record=receipt(ident)
+  if label not in record['assets']:raise ValueError('Unknown result label')
+  p=STUDIO/ident/record['assets'][label]
+ else:raise ValueError('Choose an ID from studio_assets. Paths are refused.')
+ if p.suffix.lower() not in ext:raise ValueError('Wrong media type')
+ return str(guard(p,True))
+def invoke(mode,*args):
+ with open(ROOT2/'session.lock','a+b') as lock:
+  try:msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
+  except OSError:return {'ok':False,'message':'A studio command is already running. No job queued.'}
+  if shutil.disk_usage(STUDIO).free<8*1024**3:return {'ok':False,'message':'Insufficient free space.'}
+  env={k:v for k,v in os.environ.items() if k.upper() in {'SYSTEMROOT','WINDIR','COMSPEC','TEMP','TMP','LOCALAPPDATA','APPDATA','USERPROFILE','PROGRAMDATA','PROGRAMFILES','PROGRAMFILES(X86)','NUMBER_OF_PROCESSORS','PROCESSOR_ARCHITECTURE','HOMEDRIVE','HOMEPATH','USERNAME','PATHEXT','COMMONPROGRAMFILES','SYSTEMDRIVE'}}
+  # MCP clients can pass a minimal environment. NVML on this PC requires ProgramFiles.
+  env.update(PROGRAMFILES=r'C:\Program Files',PROGRAMDATA=r'C:\ProgramData',WINDIR=r'C:\Windows',SYSTEMROOT=r'C:\Windows',SYSTEMDRIVE='C:',COMSPEC=r'C:\Windows\System32\cmd.exe',USERPROFILE=str(ROOT),LOCALAPPDATA=str(ROOT/'AppData/Local'),APPDATA=str(ROOT/'AppData/Roaming'),TEMP=str(ROOT/'AppData/Local/Temp'),TMP=str(ROOT/'AppData/Local/Temp'),NUMBER_OF_PROCESSORS=str(os.cpu_count() or 1))
+  env.update(PATH=str(PY.parent)+';'+str(ROOT/'scoop/apps/ffmpeg-shared/9.0.2/bin')+r';C:\Windows\System32;C:\Windows',PYTHONUTF8='1',HF_HUB_OFFLINE='1',GRADIO_ANALYTICS_ENABLED='False',HF_HUB_DISABLE_TELEMETRY='1')
+  p=sp.run([str(PY),'-I','-B','-X','utf8',str(guard(STUDIO/'studio.py',True)),mode,*args],cwd=STUDIO,env=env,stdin=sp.DEVNULL,capture_output=True,creationflags=sp.CREATE_NO_WINDOW)
+  try:data=json.loads(p.stdout.decode('utf8').strip().splitlines()[-1])
+  except Exception:return {'ok':False,'message':'Launcher failed. Check local studio.'}
+  folder=guard(Path(data['folder']))
+  if folder.parent!=STUDIO or not re.fullmatch('job-[a-z0-9_-]{8}',folder.name):raise RuntimeError('Unexpected job folder')
+  if json.loads(guard(folder/'receipt.json',True).read_text('utf8'))!=data:raise RuntimeError('Receipt validation failed')
+  if p.returncode or not data['ok']:
+   return {'ok':False,'job':folder.name,'message':data.get('stop') or str(data.get('error','Job failed')).replace(str(ROOT),'~')[:150],'retry':False}
+  if mode=='doctor':
+   return dict(ok=True,version='repair-1',unavailable=data.get('unavailable'),resolve=data.get('resolve'),missing=data.get('missing'),free_GiB=data.get('free_GiB'),executables=len(data['paths']),desktop_control=False,queue=False,job=folder.name)
+  files=[];assets={}
+  for n,size in data['files'].items():
+   f=guard(folder/n,True)
+   if f.parent!=folder or f.stat().st_size!=size:raise RuntimeError('File verification failed')
+   if f.suffix.lower() in ('.mp4','.glb','.tcraft','.png','.fcproj','.ecproj','.pdf','.deckcraft'):files.append(f.name)
+   if f.suffix.lower() in ('.mp4','.png'):
+    key=f.stem if f.stem in ('review','title','aligned','preview','page') else ('video' if f.suffix.lower()=='.mp4' else 'image')
+    assets[key]=f.name
+  result=dict(ok=True,job=folder.name,mode=mode,seconds=data['seconds'],folder=str(folder),files=files,assets=assets,asset_ids=[folder.name+':'+key for key in assets])
+  for k in ['picture','page','temperature_C','note','title_bounds']:
+   if k in data:result[k]=data[k]
+  with (RESULTS/(folder.name+'.json')).open('x',encoding='utf8') as fp:json.dump(result,fp,indent=2)
+  return result
+@mcp.tool(annotations=R)
+def studio_status()->dict:
+ """Check this PC's studio dependencies and disk availability. Creates a local diagnostic receipt only. No render."""
+ return invoke('doctor')
+@mcp.tool(annotations=R)
+def studio_assets()->dict:
+ """List sample IDs, deliberately staged input names and up to 12 recent connector job IDs. No file contents."""
+ return dict(samples=[k for k,v in SAMPLES.items() if v.is_file()],inputs=['input:'+n for n in submitted()][:60],jobs=[p.stem for p in sorted(RESULTS.glob('job-*.json'),key=lambda f:f.stat().st_mtime,reverse=True)[:12]])
+@mcp.tool(annotations=R)
+def studio_result(job_id:str)->dict:
+ """Read a completed studio job receipt by its ID. Returns file names and measurements only."""
+ return receipt(job_id)
+@mcp.tool(annotations=W)
+def studio_demo()->dict:
+ """Unavailable until matching fixtures are recovered."""
+ return dict(ok=False,message='Demo media unavailable. No render.')
+@mcp.tool(annotations=W)
+def studio_title(text:str)->dict:
+ """Make one four-second silent editable title. Use 1 to 28 characters."""
+ if not text.strip() or len(text)>28 or not text.isprintable():raise ValueError('Use a short title')
+ return invoke('title',text)
+@mcp.tool(annotations=W)
+def studio_board(image_id:str)->dict:
+ """Make a one-page storyboard PDF, proof and editable slide from an approved 16:9 image, e.g. moon.png."""
+ return invoke('board',asset(image_id,{'.png','.jpg','.jpeg'}))
+@mcp.tool(annotations=W)
+def studio_cut(clip_ids:list[str])->dict:
+ """Join 1 to 12 different matching MP4 IDs in order into a silent FilmCraft test cut under two minutes. Use studio_assets IDs and studio_result asset_ids."""
+ if not 1<=len(clip_ids)<=12 or len(set(clip_ids))!=len(clip_ids):raise ValueError('Use 1 to 12 distinct clip IDs')
+ return invoke('cut',*[asset(i,{'.mp4'}) for i in clip_ids])
+@mcp.tool(annotations=W)
+def studio_motion(operation:Literal['smooth','align','camera','prop'],asset_id:str,description:str='')->dict:
+ """Only alignment of an approved prior RIFE result is available. GPU jobs on hold."""
+ if operation!='align':return dict(ok=False,message='GPU disabled pending validated thermal guard.')
+ if ':' not in asset_id or receipt(asset_id.split(':')[0])['mode']!='smooth':raise ValueError('Use a previous RIFE result')
+ return invoke(operation,asset(asset_id,{'.mp4'}))
+@mcp.tool(annotations=R)
+def studio_storyboard(shots:list[dict])->dict:
+ """Director source assets are unavailable. No execution."""
+ return dict(ok=False,message='Director and validated assets missing. No render or plan created.')
+@mcp.tool(annotations=R)
+def studio_perform(plan_id:str)->dict:
+ """Performance is on hold. No execution."""
+ return dict(ok=False,message='Director offline. No production or retry.')
+def resolve_adapter():
+ import importlib.util
+ spec=importlib.util.spec_from_file_location('aaa_resolve',guard(STUDIO/'resolve_cli.py',True))
+ module=importlib.util.module_from_spec(spec)
+ spec.loader.exec_module(module)
+ return module
+@mcp.tool(annotations=R)
+def studio_resolve_status()->dict:
+ """Read native Resolve connection and edition if running. Never launches or changes projects."""
+ return resolve_adapter().probe()
+@mcp.tool(annotations=W)
+def studio_resolve_edl(asset_id:str,ranges:list[list[int]])->dict:
+ """Prepare picture EDL from an authorized registered silent MP4 job asset. Whole-frame [in,exclusive out] pairs. No live import or render."""
+ return resolve_adapter().prepare(asset_id,ranges)
+if __name__=='__main__':
+ try:
+  parents=[p.name().lower() for p in psutil.Process().parents()[:4]]
+  tag='client' if 'claude.exe' in parents else 'test'
+  marker=CHECK/(tag+'-'+str(os.getpid())+'-'+str(time.time_ns())+'.json')
+  marker.write_text(json.dumps(dict(started=datetime.datetime.now().isoformat(),client=tag)),encoding='utf8')
+ except (psutil.Error,OSError):pass
+ mcp.run(transport='stdio')
