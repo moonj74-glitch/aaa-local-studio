@@ -163,6 +163,35 @@ class BadInput(Studio):
             with self.subTest(bad), self.assertRaises(ValueError):
                 self.bridge.asset(bad, {".mp4", ".png"})
 
+    def test_windows_device_names_are_refused_on_every_python(self):
+        import ntpath
+        bad = ["CON.mp4", "con.mp4", "Prn.png", "aux.jpg", "NUL.mp4", "com1.mp4", "COM9.png", "lpt1.mp4", "LPT3.jpeg", "nul .mp4"]
+        good = ["moon.png", "Console.mp4", "con1.mp4", "com10.mp4", "com0.mp4", "Auxiliary.png", "null.mp4", "a CON.mp4", "lpt.png", "Take 1_b-2.mp4"]
+        other = ["CON", "con .mp4 ", "../a.mp4", "a.txt", ".mp4", "-a.mp4", "a:b.mp4", ""]
+
+        def check():
+            for n in bad + other:
+                self.assertFalse(self.bridge.safe_name(n), n)
+            for n in good:
+                self.assertTrue(self.bridge.safe_name(n), n)
+
+        check()
+        if hasattr(ntpath, "isreserved"):  # the same answers from the list that older Pythons use
+            newer = {n: ntpath.isreserved(n) for n in bad + good + ["CON", "COM\u00b9.mp4", "conin$.mp4", "a.", "a "]}
+            with mock.patch.object(ntpath, "isreserved", create=True):
+                del ntpath.isreserved
+                check()
+                self.assertEqual({n: self.bridge.reserved(n) for n in newer}, newer)
+
+    def test_a_device_name_in_inputs_is_never_offered(self):
+        try:
+            self.pc.video(self.inputs / "con.mp4")
+        except OSError:
+            self.skipTest("this Windows will not even make the file")
+        self.assertNotIn("input:con.mp4", self.bridge.studio_assets()["inputs"])
+        with self.assertRaises(ValueError):
+            self.bridge.asset("input:con.mp4", {".mp4"})
+
     def test_clips_without_a_frame_count_or_rate_are_named(self):
         self.pc.video(self.inputs / "k.mp4", no_count=1)
         self.pc.video(self.inputs / "z.mp4", fps="0/0")

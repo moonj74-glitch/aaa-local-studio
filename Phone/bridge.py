@@ -1,6 +1,6 @@
 """AAA Local Studio • private stdio tools. No network listener, queue, polling, uploads or shell interface."""
 from pathlib import Path
-import sys,os,json,time,re,hashlib,subprocess as sp,msvcrt,shutil,stat,datetime
+import sys,os,ntpath,json,time,re,hashlib,subprocess as sp,msvcrt,shutil,stat,datetime
 from typing import Literal
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
@@ -29,8 +29,12 @@ os.chdir(ROOT2)
 mcp=FastMCP('AAA Local Studio',instructions='On-demand private local video tests only. Call studio_status first. Use approved assets from studio_assets. No screen, file upload, posting, email, song changes, payment or recurring work. Report failure if a tool stops. Never retry a thermal stop.')
 R=ToolAnnotations(readOnlyHint=True,destructiveHint=False,openWorldHint=False)
 W=ToolAnnotations(readOnlyHint=False,destructiveHint=False,idempotentHint=False,openWorldHint=False)
+def reserved(name):
+ """Does Windows keep this name for a device (CON.mp4, com1.png)? Path.is_reserved is gone in Python 3.15 and ntpath.isreserved came in 3.13, so older versions use the list."""
+ if hasattr(ntpath,'isreserved'):return ntpath.isreserved(name)
+ return bool(re.fullmatch('(CON|PRN|AUX|NUL|CONIN\\$|CONOUT\\$|(COM|LPT)[1-9\u00b9\u00b2\u00b3])',name.partition('.')[0].rstrip(' '),re.I)) or name.endswith(('.',' '))
 def safe_name(name):
- return bool(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9 _-]{0,72}\.(png|jpg|jpeg|mp4)',name,re.I)) and not Path(name).is_reserved()
+ return bool(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9 _-]{0,72}\.(png|jpg|jpeg|mp4)',name,re.I)) and not reserved(name)
 def digest(p):
  h=hashlib.sha256()
  with open(p,'rb') as f:
