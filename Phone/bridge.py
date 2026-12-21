@@ -1,6 +1,6 @@
 """AAA Local Studio • private stdio tools. No network listener, queue, polling, uploads or shell interface."""
 from pathlib import Path
-import sys,os,json,time,re,subprocess as sp,msvcrt,shutil,stat,datetime
+import sys,os,json,time,re,hashlib,subprocess as sp,msvcrt,shutil,stat,datetime
 from typing import Literal
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
@@ -31,20 +31,47 @@ R=ToolAnnotations(readOnlyHint=True,destructiveHint=False,openWorldHint=False)
 W=ToolAnnotations(readOnlyHint=False,destructiveHint=False,idempotentHint=False,openWorldHint=False)
 def safe_name(name):
  return bool(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9 _-]{0,72}\.(png|jpg|jpeg|mp4)',name,re.I)) and not Path(name).is_reserved()
+def digest(p):
+ h=hashlib.sha256()
+ with open(p,'rb') as f:
+  while b:=f.read(1<<20):h.update(b)
+ return h.hexdigest()
+def usable(x):
+ try:return safe_name(x.name) and guard(x,True).stat().st_size<=512*1024**2
+ except (ValueError,OSError):return False
 def submitted():
- return [x.name for x in INPUT.iterdir() if safe_name(x.name) and guard(x,True).stat().st_size<=512*1024**2]
+ return [x.name for x in INPUT.iterdir() if usable(x)]
 def receipt(job):
  if not re.fullmatch('job-[a-z0-9_-]{8}',job):raise ValueError('Use a job ID from this connector')
- info=json.loads(guard(RESULTS/(job+'.json'),True).read_text('utf8'))
+ try:info=json.loads(guard(RESULTS/(job+'.json'),True).read_text('utf8'))
+ except FileNotFoundError:raise ValueError('No completed job has that ID') from None
+ except json.JSONDecodeError:raise ValueError('The record of that job is damaged') from None
+ if type(info)!=dict or not {'job','ok'}<=set(info) or type(info.get('assets',{}))!=dict or type(info.get('files',[]))!=list:raise ValueError('The record of that job is damaged')
  if info['job']!=job or not info['ok']:raise ValueError('Use a completed studio job')
  return info
+def altered(info):
+ """Names of the job's results that are missing or no longer what the job made. Older records hold no fingerprints: those are checked by size.
+ Project files are there to be edited, so for those only being there counts."""
+ folder=STUDIO/info['job'];sizes={};made=info.get('assets',{})
+ try:sizes=json.loads(guard(folder/'receipt.json',True).read_text('utf8')).get('files')
+ except (OSError,ValueError,AttributeError):pass
+ marks={made[k]:v for k,v in (info.get('sha256') or {}).items() if k in made}
+ if info.get('mode')=='resolve_edl':marks['timeline.edl']=info.get('edl_sha256')
+ bad=[]
+ for name in dict.fromkeys([*info.get('files',[]),*made.values()]):
+  try:
+   f=guard(folder/name,True)
+   if f.parent!=folder or (name in made.values() and type(sizes)==dict and name in sizes and f.stat().st_size!=sizes[name]) or (marks.get(name) and digest(f)!=marks[name]):bad.append(name)
+  except (OSError,ValueError):bad.append(name)
+ return bad
 def asset(name,ext):
  if name in SAMPLES:p=SAMPLES[name]
  elif name.startswith('input:') and name[6:] in submitted():p=INPUT/name[6:]
  elif name.count(':')==1:
   ident,label=name.split(':')
   record=receipt(ident)
-  if label not in record['assets']:raise ValueError('Unknown result label')
+  if label not in record.get('assets',{}):raise ValueError('Unknown result label')
+  if record['assets'][label] in altered(record):raise ValueError('That result file was changed or removed after the job finished. Make it again')
   p=STUDIO/ident/record['assets'][label]
  else:raise ValueError('Choose an ID from studio_assets. Paths are refused.')
  if p.suffix.lower() not in ext:raise ValueError('Wrong media type')
@@ -65,19 +92,24 @@ def invoke(mode,*args):
   if folder.parent!=STUDIO or not re.fullmatch('job-[a-z0-9_-]{8}',folder.name):raise RuntimeError('Unexpected job folder')
   if json.loads(guard(folder/'receipt.json',True).read_text('utf8'))!=data:raise RuntimeError('Receipt validation failed')
   if p.returncode or not data['ok']:
-   return {'ok':False,'job':folder.name,'message':data.get('stop') or str(data.get('error','Job failed')).replace(str(ROOT),'~')[:150],'retry':False}
+   text=re.sub(re.escape(str(ROOT)).replace(re.escape(os.sep),r'[\\/]+'),'~',str(data.get('stop') or data.get('error') or 'Job failed'),flags=re.I)
+   fail={'ok':False,'job':folder.name,'message':text[:150],'retry':False}
+   if data.get('missing'):fail['missing']=data['missing']
+   return fail
   if mode=='doctor':
    return dict(ok=True,version='repair-1',unavailable=data.get('unavailable'),resolve=data.get('resolve'),missing=data.get('missing'),free_GiB=data.get('free_GiB'),executables=len(data['paths']),desktop_control=False,queue=False,job=folder.name)
   files=[];assets={}
   for n,size in data['files'].items():
    f=guard(folder/n,True)
-   if f.parent!=folder or f.stat().st_size!=size:raise RuntimeError('File verification failed')
+   if f.parent!=folder or f.stat().st_size!=size or data.get('sha256',{}).get(n,digest(f))!=digest(f):raise RuntimeError('File verification failed')
    if f.suffix.lower() in ('.mp4','.glb','.tcraft','.png','.fcproj','.ecproj','.pdf','.deckcraft'):files.append(f.name)
    if f.suffix.lower() in ('.mp4','.png'):
     key=f.stem if f.stem in ('review','title','aligned','preview','page') else ('video' if f.suffix.lower()=='.mp4' else 'image')
+    if key in assets:key=re.sub('[^a-z0-9_-]','_',f.name.lower())[:32]
+    if key in assets:raise RuntimeError('Two results share one label')
     assets[key]=f.name
-  result=dict(ok=True,job=folder.name,mode=mode,seconds=data['seconds'],folder=str(folder),files=files,assets=assets,asset_ids=[folder.name+':'+key for key in assets])
-  for k in ['picture','page','temperature_C','note','title_bounds']:
+  result=dict(ok=True,job=folder.name,mode=mode,seconds=data['seconds'],folder=str(folder),files=files,assets=assets,asset_ids=[folder.name+':'+key for key in assets],sha256={k:digest(folder/n) for k,n in assets.items()})
+  for k in ['sources','picture','page','temperature_C','note','title_bounds']:
    if k in data:result[k]=data[k]
   with (RESULTS/(folder.name+'.json')).open('x',encoding='utf8') as fp:json.dump(result,fp,indent=2)
   return result
@@ -88,11 +120,17 @@ def studio_status()->dict:
 @mcp.tool(annotations=R)
 def studio_assets()->dict:
  """List sample IDs, deliberately staged input names and up to 12 recent connector job IDs. No file contents."""
- return dict(samples=[k for k,v in SAMPLES.items() if v.is_file()],inputs=['input:'+n for n in submitted()][:60],jobs=[p.stem for p in sorted(RESULTS.glob('job-*.json'),key=lambda f:f.stat().st_mtime,reverse=True)[:12]])
+ good=submitted()
+ found=dict(samples=[k for k,v in SAMPLES.items() if v.is_file()],inputs=['input:'+n for n in good][:60],jobs=[p.stem for p in sorted(RESULTS.glob('job-*.json'),key=lambda f:f.stat().st_mtime,reverse=True)[:12]])
+ other=sum(1 for _ in INPUT.iterdir())-len(good)
+ if other:found['inputs_not_usable']=other
+ return found
 @mcp.tool(annotations=R)
 def studio_result(job_id:str)->dict:
- """Read a completed studio job receipt by its ID. Returns file names and measurements only."""
- return receipt(job_id)
+ """Read a completed studio job receipt by its ID. Returns file names and measurements only. Says so if the files have changed since."""
+ info=receipt(job_id)
+ bad=altered(info)
+ return dict(info,ok=False,changed_or_missing=bad,message='The job finished, but these files were changed or removed since: '+', '.join(bad)) if bad else info
 @mcp.tool(annotations=W)
 def studio_demo()->dict:
  """Unavailable until matching fixtures are recovered."""
@@ -115,7 +153,7 @@ def studio_cut(clip_ids:list[str])->dict:
 def studio_motion(operation:Literal['smooth','align','camera','prop'],asset_id:str,description:str='')->dict:
  """Only alignment of an approved prior RIFE result is available. GPU jobs on hold."""
  if operation!='align':return dict(ok=False,message='GPU disabled pending validated thermal guard.')
- if ':' not in asset_id or receipt(asset_id.split(':')[0])['mode']!='smooth':raise ValueError('Use a previous RIFE result')
+ if ':' not in asset_id or receipt(asset_id.split(':')[0]).get('mode')!='smooth':raise ValueError('Use a previous RIFE result')
  return invoke(operation,asset(asset_id,{'.mp4'}))
 @mcp.tool(annotations=R)
 def studio_storyboard(shots:list[dict])->dict:

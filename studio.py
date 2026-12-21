@@ -20,10 +20,21 @@ def local(p):
  return p
 def call(key,*args):
  start=time.monotonic()
+ if not Path(tools[key]).is_file():raise RuntimeError('Missing program: '+key)
  p=sp.run([str(tools[key]),*map(str,args)],cwd=out,capture_output=True,timeout=240,creationflags=sp.CREATE_NO_WINDOW)
  rep['steps'].append([key,round(time.monotonic()-start,3),p.returncode])
  if p.returncode:raise RuntimeError(key+' '+(p.stderr or p.stdout).decode('utf8','replace')[-450:])
  return p.stdout
+def digest(p):
+ h=hashlib.sha256()
+ with open(p,'rb') as f:
+  while b:=f.read(1<<20):h.update(b)
+ return h.hexdigest()
+def sources(paths):
+ """Note exactly which files a job is made from. main() checks at the end that none was swapped meanwhile."""
+ rep['sources']=[dict(name=p.name,sha256=digest(p)) for p in paths]
+ originals[:]=paths
+ return paths
 def inspect(p,require_silent=False):
  if p.suffix.lower() not in ['.mp4','.mov','.mkv']:raise ValueError('Use MP4, MOV or MKV')
  s=json.loads(call('probe','-v','error','-protocol_whitelist','file','-show_streams','-of','json',p))['streams']
@@ -31,7 +42,11 @@ def inspect(p,require_silent=False):
  if len(v)!=1 or (require_silent and len(s)!=1):raise ValueError('Unexpected stream layout')
  v=v[0]
  if v['r_frame_rate']!=v['avg_frame_rate']:raise ValueError('Use constant frame rate picture')
- return v['width'],v['height'],Fraction(v['avg_frame_rate']),int(v['nb_frames'])
+ if not str(v.get('nb_frames','')).isdigit() or not int(v['nb_frames']):raise ValueError(p.name+' does not state its frame count. Use an MP4 or MOV that does')
+ try:fps=Fraction(v['avg_frame_rate'])
+ except (ValueError,ZeroDivisionError):raise ValueError(p.name+' does not state a frame rate') from None
+ if fps<=0:raise ValueError(p.name+' does not state a frame rate')
+ return v['width'],v['height'],fps,int(v['nb_frames'])
 def verify(p,w,h,fps,n):
  actual=inspect(p,True)
  if actual!=(w,h,fps,n):raise ValueError('Unexpected video properties '+str(actual))
@@ -77,26 +92,31 @@ def conform(source):
  call('decode','-nostdin','-n','-v','error','-i',source,'-an','-vf','tpad=stop=1:stop_mode=clone','-c:v','libx264','-crf','14','-preset','fast','-pix_fmt','yuv420p',out/'aligned.mp4')
  verify(out/'aligned.mp4',w,h,f,n+1)
  rep['note']='Held the last video frame for one additional frame to match 30 fps guide length.'
+USAGE='doctor | title TEXT | board IMAGE | cut CLIPS... | align RIFE_MP4'
 def main(a):
+ if not a:raise ValueError(USAGE)
  mode=a[0];args=a[1:]
  if mode=='doctor' and not args:
   missing=[k for k,v in tools.items() if not v.is_file()]
   rep['unavailable']=['GPU jobs pending thermal guard recovery','demo media missing','Director assets absent']
   rep['resolve']={'installed':(base/'Blackmagic Design/DaVinci Resolve/Resolve.exe').is_file(),'running':any((pr.info.get('name') or '').lower()=='resolve.exe' for pr in psutil.process_iter(['name']))}
   rep.update(missing=missing,paths={k:str(v) for k,v in tools.items()},free_GiB=shutil.disk_usage(home).free//2**30)
-  if missing:raise RuntimeError('Missing executables')
- elif mode=='align' and len(args)==1:conform(local(args[0]))
+  if missing:raise RuntimeError('Missing programs: '+', '.join(missing))
+ elif mode=='align' and len(args)==1:conform(*sources([local(args[0])]))
  elif mode=='title' and len(args)==1:title(args[0])
- elif mode=='cut':cut([local(p) for p in args])
- elif mode=='board' and len(args)==1:board(local(args[0]))
+ elif mode=='cut':cut(sources([local(p) for p in args]))
+ elif mode=='board' and len(args)==1:board(*sources([local(args[0])]))
  elif mode in ('demo','smooth','camera','prop'):raise ValueError('Missing original fixtures or thermal guard. Operation disabled.')
- else:raise ValueError('doctor | title TEXT | board IMAGE | cut CLIPS... | align RIFE_MP4')
+ else:raise ValueError(USAGE)
+ for p,s in zip(originals,rep.get('sources',[])):
+  if digest(p)!=s['sha256']:raise ValueError(p.name+' changed while the job was running. Nothing was registered')
 if __name__=='__main__':
  local(home)
  os.environ['PATH']=os.pathsep.join(p for p in os.environ['PATH'].split(os.pathsep) if p.lower().startswith('c:\\') and 'onedrive' not in p.lower())
  os.chdir(home)
  out=Path(tempfile.mkdtemp(prefix='job-',dir=home))
  start=time.monotonic()
+ originals=[]
  rep=dict(folder=str(out),steps=[],mode=sys.argv[1:2],ok=False)
  try:
   if shutil.disk_usage(home).free<4*1024**3:raise ValueError('Low disk space')
@@ -105,6 +125,7 @@ if __name__=='__main__':
  except (Exception,SystemExit) as err:rep['error']=str(err)
  rep['seconds']=round(time.monotonic()-start,2)
  rep['files']={x.name:x.stat().st_size for x in out.iterdir() if x.is_file()}
+ rep['sha256']={x.name:digest(x) for x in out.iterdir() if x.is_file()}
  (out/'receipt.json').write_text(json.dumps(rep,indent=2))
  print(json.dumps(rep))
  raise SystemExit(int(not rep['ok']))

@@ -14,6 +14,11 @@ def safe(p):
   if d.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT: raise ValueError('Redirected path')
  if p.is_file() and p.stat().st_nlink!=1:raise ValueError('Hard link')
  return p
+def digest(p):
+ h=hashlib.sha256()
+ with open(p,'rb') as f:
+  while b:=f.read(1<<20):h.update(b)
+ return h.hexdigest()
 def host():
  return dict(installed=(APP/'Resolve.exe').is_file(),running=any((p.info.get('name') or '').casefold()=='resolve.exe' for p in psutil.process_iter(['name'])),sdk=API.is_file() and (APP/'fusionscript.dll').is_file())
 def probe():
@@ -24,6 +29,7 @@ def probe():
  try:
   proc=sp.run([sys.executable,'-I','-B',str(safe(Path(__file__))),'sdk-read'],timeout=9,cwd=BASE,capture_output=True,creationflags=sp.CREATE_NO_WINDOW)
   d.update(json.loads(proc.stdout.decode().strip().splitlines()[-1]))
+  if d.get('reason')=='Resolve closed':d['running']=False
  except Exception as e:d['reason']='No SDK response: '+type(e).__name__
  return d
 def sdk_read():
@@ -54,39 +60,72 @@ def timeline(segments,fps,frames,name):
   pos+=b-a
  if pos>fps*3600+fps*120:raise ValueError('Two-minute private proxy limit')
  return '\n'.join(lines)+'\n',pos-fps*3600
+def aside(folder):
+ """An earlier handoff stopped half way. Keep what it left, under a name no job uses."""
+ n=1
+ while (kept:=folder.with_name(folder.name+'-incomplete-'+str(n))).exists():n+=1
+ folder.rename(kept)
+def existing(folder,index,job,source_hash,asset_id,ranges,edl):
+ """The finished handoff if there is one, None if it has still to be made."""
+ if index.exists():
+  try:
+   data=json.loads(safe(index).read_text('utf8'))
+   if data['job']!=job or data['source_sha256']!=source_hash or data['ranges']!=ranges or data['source_id']!=asset_id or safe(folder/'timeline.edl').read_bytes()!=edl.encode() or safe(folder/'receipt.json').read_bytes()!=index.read_bytes():raise ValueError
+  except (OSError,ValueError,KeyError,TypeError):raise ValueError('Incomplete or conflicting handoff '+job) from None
+  return data
+ if folder.exists():
+  try:
+   raw=safe(folder/'receipt.json').read_bytes()
+   data=json.loads(raw)
+   whole=data['job']==job and data['source_sha256']==source_hash and data['ranges']==ranges and data['source_id']==asset_id and safe(folder/'timeline.edl').read_bytes()==edl.encode()
+  except (OSError,ValueError,KeyError,TypeError):whole=False
+  if whole:
+   with index.open('xb') as f:f.write(raw)
+   return data
+  aside(folder)
 def prepare(asset_id,ranges):
  safe(BASE);safe(RESULTS)
+ mark=None
  if asset_id=='synthetic':
   p=safe(FIX/'review.mp4')
-  if hashlib.sha256(p.read_bytes()).hexdigest()!='da634e1782253205eea22c5bd4f6d0f2848341fb17b4e3612ebbee7e652f1e82':raise ValueError('Changed fixture')
+  mark='da634e1782253205eea22c5bd4f6d0f2848341fb17b4e3612ebbee7e652f1e82'
+  if digest(p)!=mark:raise ValueError('Changed fixture')
  else:
   if not re.fullmatch(r'job-[a-z0-9_-]{8}:[a-z0-9_-]{1,32}',asset_id):raise ValueError('Use registered silent result ID')
   jid,key=asset_id.split(':')
-  rec=json.loads(safe(RESULTS/(jid+'.json')).read_text('utf8'))
-  if rec['job']!=jid or not rec['ok'] or key not in rec['assets']:raise ValueError('Unknown result')
-  name=rec['assets'][key]
+  try:
+   rec=json.loads(safe(RESULTS/(jid+'.json')).read_text('utf8'))
+   if rec['job']!=jid or not rec['ok']:raise ValueError
+   name=rec['assets'][key]
+   mark=(rec.get('sha256') or {}).get(key)
+  except (OSError,ValueError,KeyError,TypeError,AttributeError):raise ValueError('Unknown result') from None
   if not re.fullmatch(r'[A-Za-z0-9_-]{1,80}\.mp4',name,re.I):raise ValueError('Use registered MP4')
   p=safe(BASE/jid/name)
+  try:size=json.loads(safe(BASE/jid/'receipt.json').read_text('utf8'))['files'][name]
+  except (OSError,ValueError,KeyError,TypeError):size=None
+  if size not in (None,p.stat().st_size):raise ValueError('That result was changed after its job finished')
  if p.stat().st_size>512*1024**2:raise ValueError('Proxy too large')
+ source_hash=digest(p)
+ if mark and source_hash!=mark:raise ValueError('That result was changed after its job finished')
  v=json.loads(sp.check_output([str(safe(FF)),'-v','error','-protocol_whitelist','file','-show_streams','-of','json',str(p)],timeout=12,creationflags=sp.CREATE_NO_WINDOW))['streams']
- if len(v)!=1 or v[0]['codec_type']!='video' or v[0]['avg_frame_rate']!=v[0]['r_frame_rate'] or not v[0]['avg_frame_rate'].endswith('/1'):raise ValueError('Only silent constant whole-rate picture')
+ if len(v)!=1 or v[0]['codec_type']!='video' or v[0]['avg_frame_rate']!=v[0]['r_frame_rate'] or not v[0]['avg_frame_rate'].endswith('/1') or not str(v[0].get('nb_frames','')).isdigit():raise ValueError('Only silent constant whole-rate picture')
  fps=int(v[0]['avg_frame_rate'].split('/')[0])
  edl,n=timeline(ranges,fps,int(v[0]['nb_frames']),p.name)
- source_hash=hashlib.sha256(p.read_bytes()).hexdigest()
+ if digest(p)!=source_hash:raise ValueError('The clip changed while it was being read')
  job='job-'+hashlib.sha256(json.dumps(['EDL1',source_hash,asset_id,ranges]).encode()).hexdigest()[:8]
  folder=BASE/job
  index=RESULTS/(job+'.json')
- if folder.exists() or index.exists():
-  data=json.loads(safe(index).read_text('utf8'))
-  if data['job']!=job or data['source_sha256']!=source_hash or data['ranges']!=ranges or data['source_id']!=asset_id or safe(folder/'timeline.edl').read_bytes()!=edl.encode() or safe(folder/'receipt.json').read_bytes()!=index.read_bytes():raise ValueError('Incomplete or conflicting handoff')
-  return data
- folder.mkdir()
- with (folder/'timeline.edl').open('xb') as f:f.write(edl.encode())
- if safe(folder/'timeline.edl').read_bytes()!=edl.encode():raise IOError('EDL verification failed')
+ done=existing(folder,index,job,source_hash,asset_id,ranges,edl)
+ if done:return done
  rec=dict(job=job,ok=True,mode='resolve_edl',source_id=asset_id,source_sha256=source_hash,folder=str(folder),files=['timeline.edl'],assets={},asset_ids=[],fps=fps,frames=n,seconds=n/fps,ranges=ranges,edl_sha256=hashlib.sha256(edl.encode()).hexdigest(),note='Picture-only EDL. Relink original proxy. No native import or render.',resolve_at_export=host())
  data=json.dumps(rec,indent=2).encode()
- for dest in [folder/'receipt.json',index]:
-  with dest.open('xb') as f:f.write(data)
+ # Everything is written beside its final place and moved there in one step, so a stop half way leaves no half job.
+ part=Path(tempfile.mkdtemp(prefix=job+'-part-',dir=BASE))
+ for name,raw in (('timeline.edl',edl.encode()),('receipt.json',data)):
+  with (part/name).open('xb') as f:f.write(raw)
+  if safe(part/name).read_bytes()!=raw:raise IOError('EDL verification failed')
+ part.rename(folder)
+ with index.open('xb') as f:f.write(data)
  return rec
 if __name__=='__main__':
  safe(BASE)
