@@ -7,7 +7,7 @@ APP=Path('C:/Program Files/Blackmagic Design/DaVinci Resolve')
 API=Path('C:/ProgramData/Blackmagic Design/DaVinci Resolve/Support/Developer/Scripting/Modules/DaVinciResolveScript.py')
 FIX=Path('C:/Users/jason/Documents/Codex/AAA PC Studio Bridge - TEST 01/jobs/test-28d31826df164bf084ee24b946a9a532')
 RESULTS=BASE/'Phone/Results'
-FF=Path('C:/Users/jason/scoop/apps/ffmpeg-shared/9.0.2/bin/ffprobe.exe')
+FF=Path('C:/Users/jason/scoop/apps/ffmpeg-shared/current/bin/ffprobe.exe').resolve()  # "current" links to the installed version
 def safe(p):
  if not p.is_absolute() or '..' in p.parts or 'onedrive' in str(p).lower() or p.drive!='C:' or p.resolve(strict=True)!=p: raise ValueError('Unsafe path')
  for d in [*p.parents,p]:

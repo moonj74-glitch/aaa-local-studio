@@ -88,7 +88,7 @@ def invoke(mode,*args):
   env={k:v for k,v in os.environ.items() if k.upper() in {'SYSTEMROOT','WINDIR','COMSPEC','TEMP','TMP','LOCALAPPDATA','APPDATA','USERPROFILE','PROGRAMDATA','PROGRAMFILES','PROGRAMFILES(X86)','NUMBER_OF_PROCESSORS','PROCESSOR_ARCHITECTURE','HOMEDRIVE','HOMEPATH','USERNAME','PATHEXT','COMMONPROGRAMFILES','SYSTEMDRIVE'}}
   # MCP clients can pass a minimal environment. NVML on this PC requires ProgramFiles.
   env.update(PROGRAMFILES=r'C:\Program Files',PROGRAMDATA=r'C:\ProgramData',WINDIR=r'C:\Windows',SYSTEMROOT=r'C:\Windows',SYSTEMDRIVE='C:',COMSPEC=r'C:\Windows\System32\cmd.exe',USERPROFILE=str(ROOT),LOCALAPPDATA=str(ROOT/'AppData/Local'),APPDATA=str(ROOT/'AppData/Roaming'),TEMP=str(ROOT/'AppData/Local/Temp'),TMP=str(ROOT/'AppData/Local/Temp'),NUMBER_OF_PROCESSORS=str(os.cpu_count() or 1))
-  env.update(PATH=str(PY.parent)+';'+str(ROOT/'scoop/apps/ffmpeg-shared/9.0.2/bin')+r';C:\Windows\System32;C:\Windows',PYTHONUTF8='1',HF_HUB_OFFLINE='1',GRADIO_ANALYTICS_ENABLED='False',HF_HUB_DISABLE_TELEMETRY='1')
+  env.update(PATH=str(PY.parent)+';'+str((ROOT/'scoop/apps/ffmpeg-shared/current/bin').resolve())+r';C:\Windows\System32;C:\Windows',PYTHONUTF8='1',HF_HUB_OFFLINE='1',GRADIO_ANALYTICS_ENABLED='False',HF_HUB_DISABLE_TELEMETRY='1')
   p=sp.run([str(PY),'-I','-B','-X','utf8',str(guard(STUDIO/'studio.py',True)),mode,*args],cwd=STUDIO,env=env,stdin=sp.DEVNULL,capture_output=True,creationflags=sp.CREATE_NO_WINDOW)
   try:data=json.loads(p.stdout.decode('utf8').strip().splitlines()[-1])
   except Exception:return {'ok':False,'message':'Launcher failed. Check local studio.'}

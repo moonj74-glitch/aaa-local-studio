@@ -55,7 +55,7 @@ class PC:
         for d in ("Inputs", "Results", "Checks"):
             (self.phone / d).mkdir(parents=True)
         for f in (self.py, self.home / "studio.py", self.phone / "bridge.py", self.home / "resolve_cli.py",
-                  self.root / "scoop/apps/ffmpeg-shared/9.0.2/bin/ffprobe.exe"):
+                  self.root / "scoop/apps/ffmpeg-shared/current/bin/ffprobe.exe"):
             f.parent.mkdir(parents=True, exist_ok=True)
             f.write_bytes(b"stand-in")
         self.calls = []          # every fake program run: (name, arguments)
@@ -68,7 +68,7 @@ class PC:
             self._exe(f"ArtCraft/{s}Craft/{s.lower()}craft-cli.exe")
         for p in ("TextureCraft/texturecraft-cli.exe", "SolidCraft/solidcraft-cli.exe", "Craft Anything/craft-anything-cli.exe"):
             self._exe(p)
-        (self.root / "scoop/apps/ffmpeg-shared/9.0.2/bin/ffmpeg.exe").write_bytes(b"stand-in")
+        (self.root / "scoop/apps/ffmpeg-shared/current/bin/ffmpeg.exe").write_bytes(b"stand-in")
 
     def _exe(self, rel):
         p = self.disk / "Program Files" / rel

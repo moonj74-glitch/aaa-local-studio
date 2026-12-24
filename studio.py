@@ -8,7 +8,7 @@ root=Path('C:/Users/jason')
 home=root/'Creative Tools/AAA Local Studio 02'
 seed=home.parent/'AAA Studio Test 01'
 app=home.parent/'WanGP-21.21'
-ff=root/'scoop/apps/ffmpeg-shared/9.0.2/bin'
+ff=(root/'scoop/apps/ffmpeg-shared/current/bin').resolve()  # "current" links to the installed version
 base=Path('C:/Program Files')
 tools={s.lower():base/'ArtCraft'/(s+'Craft')/(s.lower()+'craft-cli.exe') for s in 'Ani Deck Effect Fig Film Light Pdf Photo Sound Vector'.split()}
 tools.update(texture=base/'TextureCraft/texturecraft-cli.exe',solid=base/'SolidCraft/solidcraft-cli.exe',catalog=base/'Craft Anything/craft-anything-cli.exe',probe=ff/'ffprobe.exe',decode=ff/'ffmpeg.exe')
