@@ -1,6 +1,7 @@
 """Results are what they say they are, bad input is named, and status agrees with the disk. See fakepc.py."""
 
 import json
+import subprocess
 import pathlib
 import re
 import unittest
@@ -307,6 +308,43 @@ class Handoff(Studio):
             self.resolve.prepare(asset, [[0, 10]])
         self.assertEqual(self.tree(), before)
         self.assertEqual(self.bridge.studio_result(r["job"])["changed_or_missing"], ["timeline.edl"])
+
+    def test_a_handoff_whose_folder_was_tidied_away_is_made_again(self):
+        asset = self.cut()["asset_ids"][0]
+        r = self.resolve.prepare(asset, [[0, 10]])
+        folder = self.pc.home / r["job"]
+        for f in folder.iterdir():
+            f.unlink()
+        folder.rmdir()
+        self.assertEqual(self.resolve.prepare(asset, [[0, 10]])["job"], r["job"])
+        self.assertTrue((folder / "timeline.edl").is_file())
+        self.assertTrue(self.bridge.studio_result(r["job"])["ok"])
+
+    def test_a_half_written_record_is_made_again_from_the_finished_folder(self):
+        asset = self.cut()["asset_ids"][0]
+        r = self.resolve.prepare(asset, [[0, 10]])
+        for half in (b"", b'{"job": "jo', b"\xff"):
+            self.record(r["job"]).write_bytes(half)
+            self.assertEqual(self.resolve.prepare(asset, [[0, 10]]), r)
+            self.assertEqual(json.loads(self.record(r["job"]).read_bytes()), r)
+
+    def test_the_connectors_own_message_pipe_is_never_handed_on(self):
+        """A child that inherits it waits behind the connector's next message until the time runs out."""
+        asset = self.cut()["asset_ids"][0]
+        seen, run = [], self.pc.run
+        self.pc.run = lambda cmd, **k: seen.append(k.get("stdin")) or run(cmd, **k)
+        resolve = self.pc.load("resolve_cli.py")
+        resolve.prepare(asset, [[0, 10]])
+        for name in "Resolve.exe", "fusionscript.dll":
+            p = self.pc.disk / "Program Files/Blackmagic Design/DaVinci Resolve" / name
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(b"stand-in")
+        p = self.pc.disk / "ProgramData/Blackmagic Design/DaVinci Resolve/Support/Developer/Scripting/Modules/DaVinciResolveScript.py"
+        p.parent.mkdir(parents=True)
+        p.write_bytes(b"stand-in")
+        self.pc.running = ["Resolve.exe"]
+        resolve.probe()
+        self.assertEqual(seen, [subprocess.DEVNULL] * 2)
 
 
 if __name__ == "__main__":

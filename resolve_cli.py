@@ -27,7 +27,7 @@ def probe():
  if not all(d[k] for k in ('installed','running','sdk')):
   return dict(d,reason='Resolve closed' if not d['running'] else 'Missing program or SDK')
  try:
-  proc=sp.run([sys.executable,'-I','-B',str(safe(Path(__file__))),'sdk-read'],timeout=9,cwd=BASE,capture_output=True,creationflags=sp.CREATE_NO_WINDOW)
+  proc=sp.run([sys.executable,'-I','-B',str(safe(Path(__file__))),'sdk-read'],timeout=9,cwd=BASE,stdin=sp.DEVNULL,capture_output=True,creationflags=sp.CREATE_NO_WINDOW)
   d.update(json.loads(proc.stdout.decode().strip().splitlines()[-1]))
   if d.get('reason')=='Resolve closed':d['running']=False
  except Exception as e:d['reason']='No SDK response: '+type(e).__name__
@@ -60,13 +60,17 @@ def timeline(segments,fps,frames,name):
   pos+=b-a
  if pos>fps*3600+fps*120:raise ValueError('Two-minute private proxy limit')
  return '\n'.join(lines)+'\n',pos-fps*3600
-def aside(folder):
+def aside(left):
  """An earlier handoff stopped half way. Keep what it left, under a name no job uses."""
  n=1
- while (kept:=folder.with_name(folder.name+'-incomplete-'+str(n))).exists():n+=1
- folder.rename(kept)
+ while (kept:=left.with_name(left.name+'-incomplete-'+str(n))).exists():n+=1
+ left.rename(kept)
 def existing(folder,index,job,source_hash,asset_id,ranges,edl):
  """The finished handoff if there is one, None if it has still to be made."""
+ if index.exists():
+  try:whole=isinstance(json.loads(safe(index).read_bytes()),dict)
+  except (json.JSONDecodeError,UnicodeDecodeError):whole=False
+  if not whole or not os.path.lexists(folder):aside(index)  # half written, or its folder was tidied away: make it again
  if index.exists():
   try:
    data=json.loads(safe(index).read_text('utf8'))
@@ -107,7 +111,7 @@ def prepare(asset_id,ranges):
  if p.stat().st_size>512*1024**2:raise ValueError('Proxy too large')
  source_hash=digest(p)
  if mark and source_hash!=mark:raise ValueError('That result was changed after its job finished')
- v=json.loads(sp.check_output([str(safe(FF)),'-v','error','-protocol_whitelist','file','-show_streams','-of','json',str(p)],timeout=12,creationflags=sp.CREATE_NO_WINDOW))['streams']
+ v=json.loads(sp.check_output([str(safe(FF)),'-v','error','-protocol_whitelist','file','-show_streams','-of','json',str(p)],stdin=sp.DEVNULL,timeout=12,creationflags=sp.CREATE_NO_WINDOW))['streams']
  if len(v)!=1 or v[0]['codec_type']!='video' or v[0]['avg_frame_rate']!=v[0]['r_frame_rate'] or not v[0]['avg_frame_rate'].endswith('/1') or not str(v[0].get('nb_frames','')).isdigit():raise ValueError('Only silent constant whole-rate picture')
  fps=int(v[0]['avg_frame_rate'].split('/')[0])
  edl,n=timeline(ranges,fps,int(v[0]['nb_frames']),p.name)
