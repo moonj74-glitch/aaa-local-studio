@@ -328,6 +328,16 @@ class Handoff(Studio):
             self.assertEqual(self.resolve.prepare(asset, [[0, 10]]), r)
             self.assertEqual(json.loads(self.record(r["job"]).read_bytes()), r)
 
+    def test_a_record_that_cannot_be_read_or_moved_is_named(self):
+        asset = self.cut()["asset_ids"][0]
+        r = self.resolve.prepare(asset, [[0, 10]])
+        self.record(r["job"]).write_bytes(b"")
+
+        def held(*_):
+            raise PermissionError("in use")
+        with mock.patch.dict(self.resolve.prepare.__globals__, aside=held), self.assertRaisesRegex(ValueError, "Incomplete or conflicting handoff " + r["job"]):
+            self.resolve.prepare(asset, [[0, 10]])
+
     def test_the_connectors_own_message_pipe_is_never_handed_on(self):
         """A child that inherits it waits behind the connector's next message until the time runs out."""
         asset = self.cut()["asset_ids"][0]
