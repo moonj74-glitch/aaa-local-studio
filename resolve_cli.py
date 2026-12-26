@@ -69,9 +69,11 @@ def existing(folder,index,job,source_hash,asset_id,ranges,edl):
  """The finished handoff if there is one, None if it has still to be made."""
  if index.exists():
   try:
-   try:whole=isinstance(json.loads(safe(index).read_bytes()),dict)
-   except (json.JSONDecodeError,UnicodeDecodeError):whole=False
-   if not whole or not os.path.lexists(folder):aside(index)  # half written, or its folder was tidied away: make it again
+   try:left=json.loads(safe(index).read_bytes())
+   except (json.JSONDecodeError,UnicodeDecodeError):left=None
+   whole=isinstance(left,dict)
+   mine=whole and [left.get(k) for k in ('job','source_sha256','ranges','source_id')]==[job,source_hash,ranges,asset_id]
+   if not whole or mine and not os.path.lexists(folder):aside(index)  # half written, or its folder was tidied away: make it again
   except (OSError,ValueError):raise ValueError('Incomplete or conflicting handoff '+job) from None
  if index.exists():
   try:

@@ -320,6 +320,19 @@ class Handoff(Studio):
         self.assertTrue((folder / "timeline.edl").is_file())
         self.assertTrue(self.bridge.studio_result(r["job"])["ok"])
 
+    def test_a_record_of_other_work_is_not_moved_when_its_folder_is_gone(self):
+        asset = self.cut()["asset_ids"][0]
+        r = self.resolve.prepare(asset, [[0, 10]])
+        folder = self.pc.home / r["job"]
+        for f in folder.iterdir():
+            f.unlink()
+        folder.rmdir()
+        other = json.dumps({**r, "ranges": [[1, 2]]}).encode()
+        self.record(r["job"]).write_bytes(other)
+        with self.assertRaisesRegex(ValueError, "conflicting"):
+            self.resolve.prepare(asset, [[0, 10]])
+        self.assertEqual(self.record(r["job"]).read_bytes(), other)
+
     def test_a_half_written_record_is_made_again_from_the_finished_folder(self):
         asset = self.cut()["asset_ids"][0]
         r = self.resolve.prepare(asset, [[0, 10]])
