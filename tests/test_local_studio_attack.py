@@ -1,4 +1,5 @@
 """Synthetic media only. Craft and Resolve are always the repository's stand-ins."""
+import os
 import json
 import shutil
 import subprocess
@@ -84,6 +85,8 @@ class Registration(Studio):
 
 
 FF, PROBE = shutil.which("ffmpeg"), shutil.which("ffprobe")
+# Without a named font, drawtext crashes on Windows.
+FONT = r"fontfile=C\\:/Windows/Fonts/arial.ttf:" if os.name == "nt" else ""
 
 
 @unittest.skipUnless(FF and PROBE, "requires existing FFmpeg and FFprobe; no installation")
@@ -131,5 +134,5 @@ class Playback(Studio):
         self.assertFalse(self.cut("a")["ok"], "a double-length frame passed as constant 24 fps")
 
     def test_one_frame_title(self):
-        self.make("-vf", "drawtext=text=MOON:fontsize=36:fontcolor=white:x=200:y=140:enable=not(n)")
+        self.make("-vf", "drawtext=" + FONT + "text=MOON:fontsize=36:fontcolor=white:x=200:y=140:enable=not(n)")
         self.assertFalse(self.bridge.studio_title("MOON")["ok"], "95 blank frames after the first")

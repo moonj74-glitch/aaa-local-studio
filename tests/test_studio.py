@@ -110,8 +110,20 @@ class SameResult(Studio):
         self.assertTrue(self.bridge.studio_result("job-old00001")["ok"])
 
     def test_a_clip_swapped_during_the_job_is_refused(self):
-        self.pc.before["film"] = lambda a, cwd: self.pc.video(self.inputs / "a.mp4", tag="SWAPPED") and None if "import" in a else None
+        kept_out = []
+
+        def swap(args, cwd):
+            if "import" in args:
+                try:
+                    self.pc.video(self.inputs / "a.mp4", tag="SWAPPED")
+                except PermissionError:
+                    kept_out.append(True)
+
+        self.pc.before["film"] = swap
         r = self.cut()
+        if kept_out:  # Windows holds the clip, so the job is made from the right one
+            self.assertTrue(r["ok"])
+            return
         self.assertFalse(r["ok"])
         self.assertIn("a.mp4 changed while the job was running", r["message"])
         self.assertFalse(self.record(r["job"]).exists())
