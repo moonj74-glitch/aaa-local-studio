@@ -2,7 +2,8 @@
 import os,sys,json,subprocess as sp,time,tempfile,hashlib,shutil,msvcrt
 from pathlib import Path
 from fractions import Fraction
-from PIL import Image
+from contextlib import ExitStack
+from PIL import Image,ImageChops,ImageStat
 import psutil
 root=Path('C:/Users/jason')
 home=root/'Creative Tools/AAA Local Studio 02'
@@ -30,14 +31,26 @@ def digest(p):
  with open(p,'rb') as f:
   while b:=f.read(1<<20):h.update(b)
  return h.hexdigest()
+def stamp(p):
+ s=p.stat()
+ if not s.st_size:raise ValueError(p.name+' is empty')
+ return s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns
+def pin(p):
+ """Keep writers and renames out while Windows programs read this file."""
+ if os.name=='nt':
+  import _winapi
+  handle=_winapi.CreateFile(str(p),_winapi.GENERIC_READ,1,0,_winapi.OPEN_EXISTING,0,0)
+  holds.callback(_winapi.CloseHandle,handle)
+ return stamp(p)
 def sources(paths):
- """Note exactly which files a job is made from. main() checks at the end that none was swapped meanwhile."""
+ originals[:]=[(p,pin(p)) for p in paths]
  rep['sources']=[dict(name=p.name,sha256=digest(p)) for p in paths]
- originals[:]=paths
  return paths
 def inspect(p,require_silent=False):
  if p.suffix.lower() not in ['.mp4','.mov','.mkv']:raise ValueError('Use MP4, MOV or MKV')
- s=json.loads(call('probe','-v','error','-protocol_whitelist','file','-show_streams','-of','json',p))['streams']
+ data=json.loads(call('probe','-v','error','-protocol_whitelist','file','-read_intervals','%+#7201',
+                      '-show_streams','-show_frames','-show_entries','frame=best_effort_timestamp','-of','json',p))
+ s=data['streams']
  v=[x for x in s if x['codec_type']=='video']
  if len(v)!=1 or (require_silent and len(s)!=1):raise ValueError('Unexpected stream layout')
  v=v[0]
@@ -46,8 +59,16 @@ def inspect(p,require_silent=False):
  try:fps=Fraction(v['avg_frame_rate'])
  except (ValueError,ZeroDivisionError):raise ValueError(p.name+' does not state a frame rate') from None
  if fps<=0:raise ValueError(p.name+' does not state a frame rate')
- return v['width'],v['height'],fps,int(v['nb_frames'])
+ n=int(v['nb_frames'])
+ if 'time_base' in v or 'frames' in data:
+  times=[int(x['best_effort_timestamp']) for x in data.get('frames',[])]
+  if len(times)!=n:raise ValueError(p.name+' playable frame count differs from its header')
+  step=1/(fps*Fraction(v['time_base']))
+  if any(abs(t-times[0]-i*step)>step/100 for i,t in enumerate(times)):
+   raise ValueError(p.name+' has uneven frame timing')
+ return v['width'],v['height'],fps,n
 def verify(p,w,h,fps,n):
+ checked[p.name]=pin(p)
  actual=inspect(p,True)
  if actual!=(w,h,fps,n):raise ValueError('Unexpected video properties '+str(actual))
  call('decode','-nostdin','-v','error','-xerror','-i',p,'-f','null','-')
@@ -56,12 +77,14 @@ def title(text):
  if not text.strip() or len(text)>28 or not text.isprintable():raise ValueError('Use a short title of 1 to 28 characters')
  size=min(52,530//len(text))
  job=[dict(command='comp.new',params=dict(name='Test',width=640,height=360,duration=4,frameRate=24,background='#16354b')),dict(command='layer.newText',params=dict(text=text,position=[320,180],size=size,fill='#fff0c6'))]
- (out/'title.json').write_text(json.dumps(job))
+ with (out/'title.json').open('x') as f:json.dump(job,f)
  call('effect','--empty','run','--commands','title.json','--save-as','title.ecproj','--json')
  call('effect','--project','title.ecproj','render','--out','title.mp4','--format','h264','--audio','off')
  verify(out/'title.mp4',640,360,24,96)
  import io
- frame=Image.open(io.BytesIO(call('decode','-v','error','-i',out/'title.mp4','-frames:v','1','-f','image2pipe','-c:v','png','-'))).convert('L')
+ # Static type: retain only pixels bright throughout all 96 frames (running minimum).
+ frame=Image.open(io.BytesIO(call('decode','-v','error','-i',out/'title.mp4','-vf',
+  r'format=gray,negate,lagfun=decay=1,negate,select=eq(n\,95)','-frames:v','1','-f','image2pipe','-c:v','png','-'))).convert('L')
  bounds=frame.point(lambda x:255 if x>140 else 0).getbbox()
  if not bounds or bounds[0]<24 or bounds[2]>616 or bounds[1]<18 or bounds[3]>342:raise ValueError('Title is missing or too close to frame edge')
  rep['title_bounds']=bounds
@@ -80,11 +103,16 @@ def board(p):
  with Image.open(p) as im:
   if im.format not in ('PNG','JPEG') or im.width*9!=im.height*16:raise ValueError('Use 16 by 9 PNG or JPEG')
   im.verify()
+ with Image.open(p) as im:reference=im.convert('RGB').resize((32,18))
  call('deck','run','--cmd','insert.picture='+json.dumps(dict(path=str(p),rect=[0,0,960,540])),'--save','board.deckcraft')
  call('deck','convert','board.deckcraft','board.pdf')
+ checked['board.pdf']=pin(out/'board.pdf')
  call('pdf','render','board.pdf','--page','1','--dpi','72','--out','page.png')
+ checked['page.png']=pin(out/'page.png')
  with Image.open(out/'page.png') as im:
   if im.convert('L').getextrema()[0]==im.convert('L').getextrema()[1]:raise ValueError('Blank page')
+  diff=ImageChops.difference(reference,im.convert('RGB').resize(reference.size))
+  if im.width*9!=im.height*16 or max(ImageStat.Stat(diff).rms)>24:raise ValueError('Page does not match the selected picture')
   rep['page']=im.size
 def conform(source):
  w,h,f,n=inspect(source,True)
@@ -108,8 +136,8 @@ def main(a):
  elif mode=='board' and len(args)==1:board(*sources([local(args[0])]))
  elif mode in ('demo','smooth','camera','prop'):raise ValueError('Missing original fixtures or thermal guard. Operation disabled.')
  else:raise ValueError(USAGE)
- for p,s in zip(originals,rep.get('sources',[])):
-  if digest(p)!=s['sha256']:raise ValueError(p.name+' changed while the job was running. Nothing was registered')
+ for (p,before),s in zip(originals,rep.get('sources',[])):
+  if stamp(p)!=before or digest(p)!=s['sha256']:raise ValueError(p.name+' changed while the job was running. Nothing was registered')
 if __name__=='__main__':
  local(home)
  os.environ['PATH']=os.pathsep.join(p for p in os.environ['PATH'].split(os.pathsep) if p.lower().startswith('c:\\') and 'onedrive' not in p.lower())
@@ -117,15 +145,19 @@ if __name__=='__main__':
  out=Path(tempfile.mkdtemp(prefix='job-',dir=home))
  start=time.monotonic()
  originals=[]
+ checked={}
  rep=dict(folder=str(out),steps=[],mode=sys.argv[1:2],ok=False)
  try:
   if shutil.disk_usage(home).free<4*1024**3:raise ValueError('Low disk space')
-  main(sys.argv[1:])
-  rep['ok']=True
+  with ExitStack() as holds:
+   main(sys.argv[1:])
+   rep['files']={x.name:x.stat().st_size for x in out.iterdir() if x.is_file()}
+   rep['sha256']={name:digest(out/name) for name in rep['files']}
+   for name,before in checked.items():
+    if stamp(out/name)!=before:raise ValueError(name+' changed during verification')
+   rep['ok']=True
  except (Exception,SystemExit) as err:rep['error']=str(err)
  rep['seconds']=round(time.monotonic()-start,2)
- rep['files']={x.name:x.stat().st_size for x in out.iterdir() if x.is_file()}
- rep['sha256']={x.name:digest(x) for x in out.iterdir() if x.is_file()}
- (out/'receipt.json').write_text(json.dumps(rep,indent=2))
+ with (out/'receipt.json').open('x') as f:json.dump(rep,f,indent=2)
  print(json.dumps(rep))
  raise SystemExit(int(not rep['ok']))

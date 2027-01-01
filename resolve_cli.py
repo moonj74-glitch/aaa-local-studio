@@ -111,13 +111,19 @@ def prepare(asset_id,ranges):
   p=safe(BASE/jid/name)
   try:size=json.loads(safe(BASE/jid/'receipt.json').read_text('utf8'))['files'][name]
   except (OSError,ValueError,KeyError,TypeError):size=None
-  if size not in (None,p.stat().st_size):raise ValueError('That result was changed after its job finished')
+  if (not mark and not size) or size not in (None,p.stat().st_size):raise ValueError('That result was changed after its job finished')
  if p.stat().st_size>512*1024**2:raise ValueError('Proxy too large')
  source_hash=digest(p)
  if mark and source_hash!=mark:raise ValueError('That result was changed after its job finished')
- v=json.loads(sp.check_output([str(safe(FF)),'-v','error','-protocol_whitelist','file','-show_streams','-of','json',str(p)],stdin=sp.DEVNULL,timeout=12,creationflags=sp.CREATE_NO_WINDOW))['streams']
+ probe=json.loads(sp.check_output([str(safe(FF)),'-v','error','-protocol_whitelist','file','-show_streams','-show_frames',
+  '-show_entries','frame=best_effort_timestamp_time','-of','json',str(p)],stdin=sp.DEVNULL,timeout=120,creationflags=sp.CREATE_NO_WINDOW))
+ v=probe['streams']
  if len(v)!=1 or v[0]['codec_type']!='video' or v[0]['avg_frame_rate']!=v[0]['r_frame_rate'] or not v[0]['avg_frame_rate'].endswith('/1') or not str(v[0].get('nb_frames','')).isdigit():raise ValueError('Only silent constant whole-rate picture')
  fps=int(v[0]['avg_frame_rate'].split('/')[0])
+ if 'time_base' in v[0] or 'frames' in probe:
+  times=[float(f['best_effort_timestamp_time']) for f in probe.get('frames',[])]
+  if len(times)!=int(v[0]['nb_frames']) or any(abs((t-times[0])*fps-i)>.01 for i,t in enumerate(times)):
+   raise ValueError('Proxy frame count or timing does not match the edit grid')
  edl,n=timeline(ranges,fps,int(v[0]['nb_frames']),p.name)
  if digest(p)!=source_hash:raise ValueError('The clip changed while it was being read')
  job='job-'+hashlib.sha256(json.dumps(['EDL1',source_hash,asset_id,ranges]).encode()).hexdigest()[:8]

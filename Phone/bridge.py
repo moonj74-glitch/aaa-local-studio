@@ -56,19 +56,36 @@ def receipt(job):
 def altered(info):
  """Names of the job's results that are missing or no longer what the job made. Older records hold no fingerprints: those are checked by size.
  Project files are there to be edited, so for those only being there counts."""
- folder=STUDIO/info['job'];sizes={};made=info.get('assets',{})
- try:sizes=json.loads(guard(folder/'receipt.json',True).read_text('utf8')).get('files')
- except (OSError,ValueError,AttributeError):pass
+ folder=STUDIO/info['job'];sizes={};made=info.get('assets',{});proof={}
+ try:
+  proof=json.loads(guard(folder/'receipt.json',True).read_text('utf8'))
+  sizes=proof.get('files')
+ except (OSError,ValueError,AttributeError):proof={}
  marks={made[k]:v for k,v in (info.get('sha256') or {}).items() if k in made}
- if info.get('mode')=='resolve_edl':marks['timeline.edl']=info.get('edl_sha256')
  bad=[]
+ if 'board.pdf' in info.get('files',[]):
+  marks['board.pdf']=info.get('pdf_sha256') or (proof.get('sha256') or {}).get('board.pdf')
+ if info.get('mode')=='resolve_edl':
+  marks['timeline.edl']=info.get('edl_sha256')
+  source=info.get('source_id','')
+  if source!='synthetic':
+   try:
+    job,key=source.split(':')
+    proxy=guard(STUDIO/job/receipt(job)['assets'][key],True)
+    if proxy.parent!=STUDIO/job or digest(proxy)!=info['source_sha256']:bad.append(source)
+   except (ValueError,OSError,KeyError,TypeError):bad.append(source)
  for name in dict.fromkeys([*info.get('files',[]),*made.values()]):
   try:
    f=guard(folder/name,True)
-   if f.parent!=folder or (name in made.values() and type(sizes)==dict and name in sizes and f.stat().st_size!=sizes[name]) or (marks.get(name) and digest(f)!=marks[name]):bad.append(name)
+   if f.parent!=folder:bad.append(name)
+   elif marks.get(name):
+    if digest(f)!=marks[name]:bad.append(name)
+   elif name in made.values() or name=='board.pdf':
+    if not isinstance(sizes,dict) or not sizes.get(name) or f.stat().st_size!=sizes[name]:bad.append(name)
   except (OSError,ValueError):bad.append(name)
  return bad
-def asset(name,ext):
+def asset(name,ext,expected=None):
+ mark=None
  if name in SAMPLES:p=SAMPLES[name]
  elif name.startswith('input:') and name[6:] in submitted():p=INPUT/name[6:]
  elif name.count(':')==1:
@@ -76,11 +93,18 @@ def asset(name,ext):
   record=receipt(ident)
   if label not in record.get('assets',{}):raise ValueError('Unknown result label')
   if record['assets'][label] in altered(record):raise ValueError('That result file was changed or removed after the job finished. Make it again')
+  mark=(record.get('sha256') or {}).get(label)
   p=STUDIO/ident/record['assets'][label]
  else:raise ValueError('Choose an ID from studio_assets. Paths are refused.')
  if p.suffix.lower() not in ext:raise ValueError('Wrong media type')
- return str(guard(p,True))
-def invoke(mode,*args):
+ p=guard(p,True)
+ if expected is not None:expected.append(mark or digest(p))
+ return str(p)
+def media(mode,names,ext):
+ expected=[]
+ paths=[asset(name,ext,expected) for name in names]
+ return invoke(mode,*paths,expected=expected)
+def invoke(mode,*args,expected=None):
  with open(ROOT2/'session.lock','a+b') as lock:
   try:msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
   except OSError:return {'ok':False,'message':'A studio command is already running. No job queued.'}
@@ -102,17 +126,20 @@ def invoke(mode,*args):
    return fail
   if mode=='doctor':
    return dict(ok=True,version='repair-1',unavailable=data.get('unavailable'),resolve=data.get('resolve'),missing=data.get('missing'),free_GiB=data.get('free_GiB'),executables=len(data['paths']),desktop_control=False,queue=False,job=folder.name)
+  if expected is not None and expected!=[s['sha256'] for s in data.get('sources',[])]:
+   return dict(ok=False,message='Selected media changed before launch. Nothing registered.',retry=False)
   files=[];assets={}
   for n,size in data['files'].items():
    f=guard(folder/n,True)
-   if f.parent!=folder or f.stat().st_size!=size or data.get('sha256',{}).get(n,digest(f))!=digest(f):raise RuntimeError('File verification failed')
+   if f.parent!=folder or f.stat().st_size!=size or data['sha256'][n]!=digest(f):raise RuntimeError('File verification failed')
    if f.suffix.lower() in ('.mp4','.glb','.tcraft','.png','.fcproj','.ecproj','.pdf','.deckcraft'):files.append(f.name)
    if f.suffix.lower() in ('.mp4','.png'):
     key=f.stem if f.stem in ('review','title','aligned','preview','page') else ('video' if f.suffix.lower()=='.mp4' else 'image')
     if key in assets:key=re.sub('[^a-z0-9_-]','_',f.name.lower())[:32]
     if key in assets:raise RuntimeError('Two results share one label')
     assets[key]=f.name
-  result=dict(ok=True,job=folder.name,mode=mode,seconds=data['seconds'],folder=str(folder),files=files,assets=assets,asset_ids=[folder.name+':'+key for key in assets],sha256={k:digest(folder/n) for k,n in assets.items()})
+  result=dict(ok=True,job=folder.name,mode=mode,seconds=data['seconds'],folder=str(folder),files=files,assets=assets,asset_ids=[folder.name+':'+key for key in assets],sha256={k:data['sha256'][n] for k,n in assets.items()})
+  if 'board.pdf' in files:result['pdf_sha256']=data['sha256']['board.pdf']
   for k in ['sources','picture','page','temperature_C','note','title_bounds']:
    if k in data:result[k]=data[k]
   with (RESULTS/(folder.name+'.json')).open('x',encoding='utf8') as fp:json.dump(result,fp,indent=2)
@@ -147,18 +174,18 @@ def studio_title(text:str)->dict:
 @mcp.tool(annotations=W)
 def studio_board(image_id:str)->dict:
  """Make a one-page storyboard PDF, proof and editable slide from an approved 16:9 image, e.g. moon.png."""
- return invoke('board',asset(image_id,{'.png','.jpg','.jpeg'}))
+ return media('board',[image_id],{'.png','.jpg','.jpeg'})
 @mcp.tool(annotations=W)
 def studio_cut(clip_ids:list[str])->dict:
  """Join 1 to 12 different matching MP4 IDs in order into a silent FilmCraft test cut under two minutes. Use studio_assets IDs and studio_result asset_ids."""
  if not 1<=len(clip_ids)<=12 or len(set(clip_ids))!=len(clip_ids):raise ValueError('Use 1 to 12 distinct clip IDs')
- return invoke('cut',*[asset(i,{'.mp4'}) for i in clip_ids])
+ return media('cut',clip_ids,{'.mp4'})
 @mcp.tool(annotations=W)
 def studio_motion(operation:Literal['smooth','align','camera','prop'],asset_id:str,description:str='')->dict:
  """Only alignment of an approved prior RIFE result is available. GPU jobs on hold."""
  if operation!='align':return dict(ok=False,message='GPU disabled pending validated thermal guard.')
  if ':' not in asset_id or receipt(asset_id.split(':')[0]).get('mode')!='smooth':raise ValueError('Use a previous RIFE result')
- return invoke(operation,asset(asset_id,{'.mp4'}))
+ return media(operation,[asset_id],{'.mp4'})
 @mcp.tool(annotations=R)
 def studio_storyboard(shots:list[dict])->dict:
  """Director source assets are unavailable. No execution."""
