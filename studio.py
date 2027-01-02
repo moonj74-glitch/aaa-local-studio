@@ -4,6 +4,7 @@ from pathlib import Path
 from fractions import Fraction
 from contextlib import ExitStack
 from PIL import Image,ImageChops,ImageStat
+import numpy as np
 import psutil
 root=Path('C:/Users/jason')
 home=root/'Creative Tools/AAA Local Studio 02'
@@ -54,6 +55,7 @@ def inspect(p,require_silent=False):
  v=[x for x in s if x['codec_type']=='video']
  if len(v)!=1 or (require_silent and len(s)!=1):raise ValueError('Unexpected stream layout')
  v=v[0]
+ if any(round(float(x.get('rotation') or 0))%180 for x in v.get('side_data_list',[])):raise ValueError(p.name+' is marked as turned on its side. Export it upright first')
  if v['r_frame_rate']!=v['avg_frame_rate']:raise ValueError('Use constant frame rate picture')
  if not str(v.get('nb_frames','')).isdigit() or not int(v['nb_frames']):raise ValueError(p.name+' does not state its frame count. Use an MP4 or MOV that does')
  try:fps=Fraction(v['avg_frame_rate'])
@@ -87,8 +89,27 @@ def title(text):
   r'format=gray,negate,lagfun=decay=1,negate,select=eq(n\,95)','-frames:v','1','-f','image2pipe','-c:v','png','-'))).convert('L')
  bounds=frame.point(lambda x:255 if x>140 else 0).getbbox()
  if not bounds or bounds[0]<24 or bounds[2]>616 or bounds[1]<18 or bounds[3]>342:raise ValueError('Title is missing or too close to frame edge')
+ letters=sum(c.isalnum() for c in text)
+ if letters and (bounds[2]-bounds[0]<.1*size*letters or bounds[3]-bounds[1]<.35*size):raise ValueError('Most of the title is missing')
  rep['title_bounds']=bounds
  return out/'title.mp4'
+def frames(p):
+ """Every picture as a player shows it, very small."""
+ raw=call('decode','-nostdin','-v','error','-i',p,'-an','-vf','scale=32:18:flags=area','-pix_fmt','rgb24','-f','rawvideo','-')
+ return np.frombuffer(raw,np.uint8).reshape(-1,18*32*3).astype(np.float32)
+def apart(a,b):return np.sqrt(((a-b)**2).mean(1))
+def compare(paths,made):
+ """Each clip is in the result, whole and in its place. Right cuts differ by up to 15 here, other pictures by 60 and more."""
+ clips=[frames(p) for p in paths]
+ whole=frames(made)
+ if len(whole)!=sum(map(len,clips)):raise ValueError('The finished cut does not play as many pictures as its clips')
+ at=0
+ for p,clip in zip(paths,clips):
+  part=whole[at:at+len(clip)];at+=len(clip)
+  own=apart(part,clip)
+  if (own>np.maximum(18,.35*clip.std(1))).any():raise ValueError('The finished cut does not show '+p.name+' in its place')
+  # Two takes of one scene look alike, so the right one must also be the nearest.
+  if any(apart(part,x).mean()<own.mean()-.5 for x in clips if len(x)==len(clip)):raise ValueError('The finished cut shows another clip in the place of '+p.name)
 def cut(paths):
  if not 1<=len(paths)<=24:raise ValueError('Use 1 to 24 clips')
  specs=[inspect(p,True) for p in paths]
@@ -99,11 +120,12 @@ def cut(paths):
  call('film','--project','bins.fcproj','--save-as','edit.fcproj','exec','file.newSequence',json.dumps(dict(name='Local review',width=w,height=h,fps=int(f),fromItems=list(range(1,len(paths)+1)))))
  call('film','--project','edit.fcproj','export','review.mp4','--format','h264','--gpu-rendering','off','--no-audio')
  verify(out/'review.mp4',w,h,f,n)
+ compare(paths,out/'review.mp4')
 def board(p):
  with Image.open(p) as im:
   if im.format not in ('PNG','JPEG') or im.width*9!=im.height*16:raise ValueError('Use 16 by 9 PNG or JPEG')
   im.verify()
- with Image.open(p) as im:reference=im.convert('RGB').resize((32,18))
+ with Image.open(p) as im:reference=im.convert('RGB').resize((320,180))
  call('deck','run','--cmd','insert.picture='+json.dumps(dict(path=str(p),rect=[0,0,960,540])),'--save','board.deckcraft')
  call('deck','convert','board.deckcraft','board.pdf')
  checked['board.pdf']=pin(out/'board.pdf')
@@ -112,7 +134,7 @@ def board(p):
  with Image.open(out/'page.png') as im:
   if im.convert('L').getextrema()[0]==im.convert('L').getextrema()[1]:raise ValueError('Blank page')
   diff=ImageChops.difference(reference,im.convert('RGB').resize(reference.size))
-  if im.width*9!=im.height*16 or max(ImageStat.Stat(diff).rms)>24:raise ValueError('Page does not match the selected picture')
+  if im.width*9!=im.height*16 or max(ImageStat.Stat(diff).rms)>max(6,.1*max(ImageStat.Stat(reference).stddev)):raise ValueError('Page does not match the selected picture')
   rep['page']=im.size
 def conform(source):
  w,h,f,n=inspect(source,True)

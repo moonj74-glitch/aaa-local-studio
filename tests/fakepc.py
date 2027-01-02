@@ -6,6 +6,7 @@ is, except that its fixed C: folders point into the throwaway tree (each swap is
 can't slip past untested)."""
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -177,6 +178,10 @@ class PC:
 
     def _ffmpeg(self, args, cwd):
         src = Path(args[args.index("-i") + 1])
+        if "rawvideo" in args:  # one flat colour for each clip, chosen by its tag
+            f = json.loads(src.read_text())
+            return Done(b"".join(hashlib.sha256(tag.encode()).digest()[:3] * (32 * 18) * n
+                                 for tag, n in f.get("parts") or [[f["tag"], f["n"]]]))
         if "image2pipe" in args:
             from PIL import Image
             im = Image.new("L", (640, 360), 20)
@@ -202,7 +207,7 @@ class PC:
         else:
             fs = [json.loads(Path(p).read_text()) for p in json.loads((cwd / "edit.fcproj").read_text())]
             self.video(cwd / "review.mp4", fs[0]["w"], fs[0]["h"], fs[0]["fps"], sum(f["n"] for f in fs),
-                       "+".join(f["tag"] for f in fs))
+                       "+".join(f["tag"] for f in fs), parts=[p for f in fs for p in f.get("parts") or [[f["tag"], f["n"]]]])
 
     def _deck(self, args, cwd):
         (cwd / ("board.deckcraft" if "run" in args else "board.pdf")).write_text("x")
