@@ -117,10 +117,10 @@ def prepare(asset_id,ranges):
     if not own or mark not in (None,own):size=-1
     mark=own
   except (OSError,ValueError,KeyError,TypeError,AttributeError):size=None
-  if (not mark and not size) or size not in (None,p.stat().st_size):raise ValueError('That result was changed after its job finished')
+  if (not mark and not size) or size not in (None,p.stat().st_size):raise ValueError('That result no longer matches the record of its job, so it is not used. Make it again')
  if p.stat().st_size>512*1024**2:raise ValueError('Proxy too large')
  source_hash=digest(p)
- if mark and source_hash!=mark:raise ValueError('That result was changed after its job finished')
+ if mark and source_hash!=mark:raise ValueError('That result no longer matches the record of its job, so it is not used. Make it again')
  probe=json.loads(sp.check_output([str(safe(FF)),'-v','error','-protocol_whitelist','file','-show_streams','-show_frames',
   '-show_entries','frame=best_effort_timestamp_time','-of','json',str(p)],stdin=sp.DEVNULL,timeout=120,creationflags=sp.CREATE_NO_WINDOW))
  v=probe['streams']

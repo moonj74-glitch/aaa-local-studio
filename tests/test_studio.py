@@ -85,7 +85,7 @@ class SameResult(Studio):
         f.write_text(f.read_text().replace("A+B", "X+Y"))
         self.assertEqual(f.stat().st_size, size)
         self.assertFalse(self.bridge.studio_result(c["job"])["ok"])
-        with self.assertRaisesRegex(ValueError, "changed after its job"):
+        with self.assertRaisesRegex(ValueError, "no longer matches the record of its job"):
             self.resolve.prepare(c["asset_ids"][0], [[0, 10]])
 
     def test_editing_a_project_file_does_not_spoil_the_video(self):
@@ -115,7 +115,7 @@ class SameResult(Studio):
                 if change != "record differs":
                     film.write_text(film.read_text().replace("A+B", "X+Y"))
                 self.assertFalse(self.bridge.studio_result(made["job"])["ok"])
-                with self.assertRaisesRegex(ValueError, "changed after its job finished"):
+                with self.assertRaisesRegex(ValueError, "no longer matches the record of its job"):
                     self.resolve.prepare(made["asset_ids"][0], [[0, 10]])
 
     def test_older_accepted_results_keep_working(self):
@@ -127,7 +127,7 @@ class SameResult(Studio):
         self.assertTrue(self.resolve.prepare(c["asset_ids"][0], [[0, 10]])["ok"])
         self.pc.video(self.result(c), tag="a different length")
         self.assertFalse(self.bridge.studio_result(c["job"])["ok"])
-        with self.assertRaisesRegex(ValueError, "changed after its job"):
+        with self.assertRaisesRegex(ValueError, "no longer matches the record of its job"):
             self.resolve.prepare(c["asset_ids"][0], [[0, 11]])
         bare = self.pc.home / "job-old00001"
         bare.mkdir()
