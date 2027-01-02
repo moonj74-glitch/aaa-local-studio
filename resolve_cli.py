@@ -109,8 +109,14 @@ def prepare(asset_id,ranges):
   except (OSError,ValueError,KeyError,TypeError,AttributeError):raise ValueError('Unknown result') from None
   if not re.fullmatch(r'[A-Za-z0-9_-]{1,80}\.mp4',name,re.I):raise ValueError('Use registered MP4')
   p=safe(BASE/jid/name)
-  try:size=json.loads(safe(BASE/jid/'receipt.json').read_text('utf8'))['files'][name]
-  except (OSError,ValueError,KeyError,TypeError):size=None
+  try:
+   made=json.loads(safe(BASE/jid/'receipt.json').read_text('utf8'))
+   size=made['files'][name]
+   if made.get('sha256'):  # the record and the job's own receipt must agree; only older jobs have no fingerprint at all
+    own=made['sha256'].get(name)
+    if not own or mark not in (None,own):size=-1
+    mark=own
+  except (OSError,ValueError,KeyError,TypeError,AttributeError):size=None
   if (not mark and not size) or size not in (None,p.stat().st_size):raise ValueError('That result was changed after its job finished')
  if p.stat().st_size>512*1024**2:raise ValueError('Proxy too large')
  source_hash=digest(p)

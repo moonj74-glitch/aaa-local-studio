@@ -54,17 +54,20 @@ def receipt(job):
  if info['job']!=job or not info['ok']:raise ValueError('Use a completed studio job')
  return info
 def altered(info):
- """Names of the job's results that are missing or no longer what the job made. Older records hold no fingerprints: those are checked by size.
+ """Names of the job's results that are missing or no longer what the job made. The fingerprint is in the record and in the job's own receipt, and
+ both must agree with the file. Older jobs hold no fingerprints at all: those are checked by size.
  Project files are there to be edited, so for those only being there counts."""
  folder=STUDIO/info['job'];sizes={};made=info.get('assets',{});proof={}
  try:
   proof=json.loads(guard(folder/'receipt.json',True).read_text('utf8'))
   sizes=proof.get('files')
  except (OSError,ValueError,AttributeError):proof={}
+ own=proof.get('sha256') if isinstance(proof,dict) else None
+ own=own if isinstance(own,dict) else {}
  marks={made[k]:v for k,v in (info.get('sha256') or {}).items() if k in made}
- bad=[]
+ bad=[name for name in made.values() if own and (not own.get(name) or marks.setdefault(name,own[name])!=own[name])]
  if 'board.pdf' in info.get('files',[]):
-  marks['board.pdf']=info.get('pdf_sha256') or (proof.get('sha256') or {}).get('board.pdf')
+  marks['board.pdf']=info.get('pdf_sha256') or own.get('board.pdf')
  if info.get('mode')=='resolve_edl':
   marks['timeline.edl']=info.get('edl_sha256')
   source=info.get('source_id','')
@@ -83,7 +86,7 @@ def altered(info):
    elif name in made.values() or name=='board.pdf':
     if not isinstance(sizes,dict) or not sizes.get(name) or f.stat().st_size!=sizes[name]:bad.append(name)
   except (OSError,ValueError):bad.append(name)
- return bad
+ return list(dict.fromkeys(bad))
 def asset(name,ext,expected=None):
  mark=None
  if name in SAMPLES:p=SAMPLES[name]

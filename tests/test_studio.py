@@ -93,6 +93,31 @@ class SameResult(Studio):
         self.result(c, "edit.fcproj").write_text("edited by hand, and longer than it was before " * 9)
         self.assertTrue(self.bridge.studio_result(c["job"])["ok"])
 
+    def test_a_lost_or_strange_fingerprint_is_not_trusted(self):
+        """Found by Claude Fable and GPT, 2027-01-01: the record lost its fingerprint and a swapped film of the same size passed."""
+        for change in ("record lost", "record differs", "receipt lost one"):
+            with self.subTest(change):
+                made = self.cut()
+                record, proof = self.record(made["job"]), self.result(made, "receipt.json")
+                info, own = json.loads(record.read_text()), json.loads(proof.read_text())
+                if change == "record lost":
+                    info.pop("sha256")
+                    record.write_text(json.dumps(info))
+                    self.assertTrue(self.bridge.studio_result(made["job"])["ok"], "the untouched film still passes")
+                elif change == "record differs":
+                    info["sha256"] = {key: "0" * 64 for key in info["sha256"]}
+                else:
+                    info.pop("sha256")
+                    own["sha256"].pop("review.mp4")
+                record.write_text(json.dumps(info))
+                proof.write_text(json.dumps(own))
+                film = self.result(made)
+                if change != "record differs":
+                    film.write_text(film.read_text().replace("A+B", "X+Y"))
+                self.assertFalse(self.bridge.studio_result(made["job"])["ok"])
+                with self.assertRaisesRegex(ValueError, "changed after its job finished"):
+                    self.resolve.prepare(made["asset_ids"][0], [[0, 10]])
+
     def test_older_accepted_results_keep_working(self):
         c = self.cut()
         for f, drop in ((self.record(c["job"]), ("sha256", "sources")), (self.result(c, "receipt.json"), ("sha256", "sources"))):
